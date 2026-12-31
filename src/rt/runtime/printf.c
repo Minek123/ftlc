@@ -325,10 +325,10 @@ int sprintf(char* buf, const char* f, ...) {
   return vsnprintf(buf, 0x7fffffffUL, f, ap);
 }
 #define __FTL_WBUF_SIZE 16384
-#if defined(__ftl_windows__) || defined(__wasm__)
+#if defined(__wasm__)
 #define __FTL_STREAMS 256
 #else
-#define __FTL_STREAMS 1024
+#define __FTL_STREAMS 4096
 #endif
 struct __ftl_stream {
   int wmu;

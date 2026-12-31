@@ -34,14 +34,16 @@ static long __ftl_win_path_out(const __ftl_u16* w, char* p, long n) {
 
 enum { __FTL_FREE, __FTL_FILE, __FTL_DIR, __FTL_PIPE, __FTL_CONSOLE, __FTL_NUL, __FTL_ZERO, __FTL_RANDOM, __FTL_SOCKET };
 struct __ftl_win_fd { void* h; int kind, flags, cloexec, started; };
-#define __FTL_FDS 2048
+/* changed (minek): was 2048; RocksDB and a server with many clients need more */
+#define __FTL_FDS 32768
 static struct __ftl_win_fd __ftl_win_fds[__FTL_FDS];
 static int __ftl_win_fd_lock;
 static int __ftl_win_fd_end;
 static int __ftl_win_sockets;
 #define __FTL_IS_SOCKET(k) (__builtin_ftl_written(__ftl_win_sockets) && (k) == __FTL_SOCKET)
-#define __FTL_LOCKS 64
+#define __FTL_LOCKS 1024
 static struct { void* h; unsigned long file[2], off, end; int exclusive; } __ftl_win_locks[__FTL_LOCKS];
+static int __ftl_win_lock_end; /* no place from here on was ever used, so nobody must look there */
 static struct __ftl_win_fd* __ftl_win_of(long fd) {
   return (unsigned long)fd < __FTL_FDS && __ftl_win_fds[fd].kind ? &__ftl_win_fds[fd] : 0;
 }
@@ -70,7 +72,7 @@ static long __ftl_win_replace(long fd, const struct __ftl_win_fd* now) {
   else __ftl_win_fds[fd].kind = 0;
   if (now && fd >= __ftl_win_fd_end) __ftl_win_fd_end = (int)fd + 1;
   for (int i = 0; was.kind && i < __ftl_win_fd_end; i++) others |= __ftl_win_fds[i].kind && __ftl_win_fds[i].h == was.h;
-  for (int i = 0; was.kind && !others && i < __FTL_LOCKS; i++)
+  for (int i = 0; was.kind && !others && i < __ftl_win_lock_end; i++)
     if (__ftl_win_locks[i].h == was.h) __ftl_win_locks[i].off = __ftl_win_locks[i].end = 0, __ftl_win_locks[i].h = 0;
   __ftl_spin_unlock(&__ftl_win_fd_lock);
   if (was.kind && !others) __ftl_win_drop(was.h, was.kind);
@@ -210,20 +212,59 @@ static int __ftl_win_line_at;
 static int __ftl_win_line_len;
 static int __ftl_win_keeps_cr;
 static int __ftl_win_deliver(void);
+/*
+ * changed (minek): Shift+Insert and Ctrl+V while a program reads single keys (no ICANON).
+ * Then the console doesn't paste itself, it only sends the key. A terminal of Linux does
+ * paste, so programs don't expect this key. The text of the clipboard comes instead of it.
+ */
+static char* __ftl_win_from = __ftl_win_line;
+static int __ftl_win_paste(void) {
+  int len = 0;
+  for (int i = 0; !__usr_OpenClipboard(0); i++) {
+    if (i == 10) return 0;
+    __k32_Sleep(10);
+  }
+  void* h = __usr_GetClipboardData(13);
+  const __ftl_u16* w = h ? (const __ftl_u16*)__k32_GlobalLock(h) : 0;
+  if (w) {
+    int size = __ftl_win_utf8(w, -1, 0, 0);
+    char* s = size > 1 ? (char*)malloc((unsigned long)size) : 0;
+    if (s && __ftl_win_utf8(w, -1, s, size) == size) {
+      for (int i = 0; i < size - 1; i++)
+        if (s[i] != '\r' || s[i + 1] != '\n') s[len++] = s[i];
+      __ftl_win_from = s;
+    } else free(s);
+    __k32_GlobalUnlock(h);
+  }
+  __usr_CloseClipboard();
+  return len;
+}
+static int __ftl_win_is_paste_key(void* h, const __ftl_u16* w, unsigned n) {
+  static const __ftl_u16 shift_insert[] = {27, '[', '2', ';', '2', '~'};
+  unsigned mode;
+  return ((n == 1 && w[0] == 22) || (n == 6 && !memcmp(w, shift_insert, sizeof shift_insert)))
+      && __k32_GetConsoleMode(h, &mode) && !(mode & 2);
+}
 static long __ftl_win_read_console(void* h, char* p, long n) {
   if (__ftl_win_line_at == __ftl_win_line_len) {
     __ftl_u16 w[1024];
     unsigned got = 0, k = 0;
-    if (!__k32_ReadConsoleW(h, w, 1024, &got, 0)) return __ftl_win_fail();
+    if (__ftl_win_from != __ftl_win_line) free(__ftl_win_from), __ftl_win_from = __ftl_win_line;
+    __ftl_win_line_at = __ftl_win_line_len = 0;
+    do {
+      if (!__k32_ReadConsoleW(h, w, 1024, &got, 0)) return __ftl_win_fail();
+    } while (__ftl_win_is_paste_key(h, w, got) && !(__ftl_win_line_len = __ftl_win_paste()));
+    if (__ftl_win_line_len) goto ready;
     if (!got && __k32_GetLastError() == 995) return __k32_Sleep(20), __ftl_win_deliver(), -4;
     if (got && w[0] == 26) return 0;
     for (unsigned i = 0; i < got; i++)
       if (w[i] != '\r' || i + 1 == got || w[i + 1] != '\n') w[k++] = w[i] == '\r' && !__ftl_win_keeps_cr ? '\n' : w[i];
     __ftl_win_line_len = k ? __ftl_win_utf8(w, (int)k, __ftl_win_line, sizeof __ftl_win_line) : 0, __ftl_win_line_at = 0;
   }
+ready:;
   long k = __ftl_win_line_len - __ftl_win_line_at;
   k = k < n ? k : n;
-  memcpy(p, __ftl_win_line + __ftl_win_line_at, (unsigned long)k);
+  memcpy(p, __ftl_win_from + __ftl_win_line_at, (unsigned long)k);
   __ftl_win_line_at += (int)k;
   return k;
 }
@@ -649,6 +690,7 @@ static long __ftl_win_hold(void* h, const unsigned long* file, int exclusive, in
   if (off >= end) return 0;
   while (i < __FTL_LOCKS && !__sync_bool_compare_and_swap(&__ftl_win_locks[i].h, (void*)0, h)) i++;
   if (i == __FTL_LOCKS) return -37;
+  for (int end; (end = __ftl_win_lock_end) <= i && !__sync_bool_compare_and_swap(&__ftl_win_lock_end, end, i + 1);) {}
   long r = __ftl_win_locked(h, 0, exclusive, wait, off, end);
   if (r) return __ftl_win_locks[i].h = 0, r;
   __ftl_win_locks[i].file[0] = file[0], __ftl_win_locks[i].file[1] = file[1], __ftl_win_locks[i].exclusive = exclusive;
@@ -661,7 +703,7 @@ static int __ftl_win_holds(int i, const unsigned long* file, unsigned long off, 
 static long __ftl_win_range(void* h, const unsigned long* file, int type, int wait, unsigned long off, unsigned long end) {
   struct { void* h; int exclusive; unsigned long off, end; } was[__FTL_LOCKS];
   int n = 0;
-  for (int i = 0; i < __FTL_LOCKS; i++) {
+  for (int i = 0; i < __ftl_win_lock_end; i++) {
     if (!__ftl_win_holds(i, file, off, end)) continue;
     was[n].h = __ftl_win_locks[i].h, was[n].exclusive = __ftl_win_locks[i].exclusive;
     was[n].off = __ftl_win_locks[i].off, was[n].end = __ftl_win_locks[i].end;
@@ -711,7 +753,7 @@ long __FTL_NR_fcntl(long fd, long cmd, long arg, long, long, long) {
       if (!__k32_GetFileInformationByHandle(f->h, &info)) return __ftl_win_fail();
       unsigned long file[2] = {info.volume, (unsigned long)info.index_hi << 32 | info.index_lo};
       if (cmd != 5) return __ftl_win_range(f->h, file, l->l_type, cmd == 7, off, end);
-      for (int i = 0; i < __FTL_LOCKS; i++)
+      for (int i = 0; i < __ftl_win_lock_end; i++)
         if (__ftl_win_holds(i, file, off, end)) return l->l_type = 2, 0;
       l->l_pid = -1;
       for (int kind = l->l_type; kind >= 0; kind--)
@@ -1906,10 +1948,12 @@ static int __ftl_win_ready(struct __ftl_win_fd* f, int want) {
 }
 long __FTL_NR_ppoll(long fds, long n, long ts, long mask, long, long) {
   struct pollfd* p = (struct pollfd*)fds;
-  struct __ftl_win_poll s[__FTL_FDS];
+  /* changed (minek): a table for all files would be too large for the stack */
+  struct __ftl_win_poll few[64], *s = few;
   long end = ts ? __ftl_win_monotonic() + ((long*)ts)[0] * 1000000000 + ((long*)ts)[1] : 0, nap = 100000, ready;
   unsigned long was = __ftl_win_mask;
   if ((unsigned long)n > __FTL_FDS) return -22;
+  if (n > 64 && !(s = (struct __ftl_win_poll*)malloc((unsigned long)n * sizeof *s))) return -12;
   if (mask) __ftl_win_set_mask(*(unsigned long*)mask);
   for (;;) {
     unsigned sockets = 0;
@@ -1938,6 +1982,7 @@ long __FTL_NR_ppoll(long fds, long n, long ts, long mask, long, long) {
     if ((other || !sockets) && (ready = __ftl_win_sleep(left < nap ? left : nap)) < 0) break;
     if (nap < 2000000) nap *= 2;
   }
+  if (s != few) free(s);
   if (mask) __ftl_win_set_mask(was);
   return ready;
 }
@@ -1983,11 +2028,15 @@ long __FTL_NR_futex(long a, long op, long v, long ts, long, long) {
   int is = (int)v, look = __ftl_win_caught && __ftl_win_is_main(), often = look || __ftl_win_in_view(a);
   int cut = (t && t[0] > 2000000) || (often && (ms < 0 || ms > 10));
   if (t && ms <= 0) return -110;
+  /* changed (minek): without this, a wait of 1 ms takes up to 16 ms or more */
+  static int fine_timer;
+  if (t && ms < 16 && !fine_timer) fine_timer = 1, __k32_timeBeginPeriod(1);
   int woken = __sync_WaitOnAddress((volatile void*)a, &is, 4, cut && often ? 10 : ms < 0 ? __FTL_WAIT_FOREVER : (unsigned)ms);
   unsigned e = woken ? 0 : __k32_GetLastError();
   if (look && __ftl_win_deliver()) return __ftl_win_restart ? 0 : -4;
   return woken || cut || e != 1460 ? 0 : -110;
 }
+#define __FTL_TEB_EXC 45 /* changed (minek): the exception flag */
 #define __FTL_TEB_CANARY 46
 #define __FTL_TEB_TCB 47
 static void __ftl_win_set_tcb(char* tcb) { __k32_TlsSetValue(__FTL_TEB_CANARY, (void*)((long*)tcb)[5]), __k32_TlsSetValue(__FTL_TEB_TCB, tcb); }
@@ -2133,8 +2182,8 @@ long* __ftl_host_init(char* tcb) {
   if (slot[n] == 63) held |= 1UL << 63;
   else if (n < 64 && slot[n] != ~0u) __k32_TlsFree(slot[n]);
   for (unsigned i = 0; i < n; i++)
-    if (slot[i] < __FTL_TEB_CANARY) __k32_TlsFree(slot[i]);
-  if (held >> __FTL_TEB_CANARY != (1UL << (64 - __FTL_TEB_CANARY)) - 1) __k32_ExitProcess(134);
+    if (slot[i] < __FTL_TEB_EXC) __k32_TlsFree(slot[i]);
+  if (held >> __FTL_TEB_EXC != (1UL << (64 - __FTL_TEB_EXC)) - 1) __k32_ExitProcess(134);
   __k32_TlsSetValue(__FTL_TEB_TCB, tcb);
   __ftl_win_main_id = __k32_GetCurrentThreadId(), __ftl_win_main_stack = (char*)&held;
   __ftl_win_sig_event = __k32_CreateEventW(0, 0, 0, 0);

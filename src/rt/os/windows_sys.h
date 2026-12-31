@@ -125,6 +125,13 @@ int __k32_SetThreadDescription(void* t, const __ftl_u16* name);
 int __k32_SetThreadStackGuarantee(unsigned* n);
 int __k32_SetWaitableTimer(void* h, const long* due, int period, long fn, void* arg, int resume);
 void __k32_Sleep(unsigned ms);
+/* changed (minek): for Shift+Insert, see __ftl_win_paste */
+void* __k32_GlobalLock(void* h);
+int __k32_GlobalUnlock(void* h);
+int __usr_OpenClipboard(void* window);
+int __usr_CloseClipboard(void);
+void* __usr_GetClipboardData(unsigned format);
+unsigned __k32_timeBeginPeriod(unsigned ms);
 unsigned __k32_SuspendThread(void* t);
 int __k32_SwitchToThread(void);
 int __k32_TerminateProcess(void* p, unsigned code);

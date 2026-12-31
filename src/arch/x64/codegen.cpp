@@ -254,7 +254,8 @@ constexpr i32 park_edge_gpr = -32;
 constexpr i32 park_gpr1 = -24, park_gpr2 = -16, park_gpr = -8;
 #if defined(FTL_OS_WINDOWS)
 constexpr Mem teb_slot(i32 k) { return Mem{NoReg, NoReg, 0, 0x1480 + 8 * k}; }
-constexpr i32 teb_canary = 46, teb_tcb = 47, teb_parks = 48;
+// changed (minek): teb_exc is the place of the flag "an exception is on its way"
+constexpr i32 teb_exc = 45, teb_canary = 46, teb_tcb = 47, teb_parks = 48;
 Mem red_zone(i32 off) { return Mem{NoReg, NoReg, 0, teb_slot(teb_parks).disp + 128 + off}; }
 #else
 Mem red_zone(i32 off) { return Mem{RSP, NoReg, 1, off}; }
@@ -815,6 +816,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
 
+    // changed (minek): on Windows the exception flag has a fast place of its own, as each call is
+    // followed by a test of it: one instruction, not three
+    bool is_exc_flag(const Inst* i) const {
+        return target_os_windows && i->op == Op::GlobalAddr && i->imm >= 0 && i->imm == mod_.exc_flag;
+    }
     bool is_tls_addr(Inst* i) const {
         return i->op == Op::GlobalAddr && i->imm >= 0 && mod_.globals[i->imm].tls;
     }
@@ -1936,7 +1942,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (e != u) skip_[e->id] = Fold::Rmw;
     }
     void fold_tls_addresses() {
-        if (!has_tls_ || target_os_windows) return;
+        if (!has_tls_) return;
         auto only_accesses = [&](auto& self, Inst* a) -> bool {
             for (Inst* u : uses_[a->id]) {
                 if (u->ops[0] != a || (u->ops.size() > 1 && u->ops[1] == a)) return false;
@@ -1949,7 +1955,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return true;
         };
         for (Inst* i : insts_of(f_))
-            if (is_tls_addr(i) && !skip_[i->id] && !uses_[i->id].empty() && only_accesses(only_accesses, i))
+            if (is_tls_addr(i) && (!target_os_windows || is_exc_flag(i)) && !skip_[i->id] && !uses_[i->id].empty()
+                && only_accesses(only_accesses, i))
                 skip_[i->id] = Fold::Remat;
     }
     bool folded_load_uses(Inst* l, Reg r) {
@@ -3422,6 +3429,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::Alloca: r.m = frame_mem(alloca_off_[addr->id]); return r;
             case Op::GlobalAddr:
             case Op::StrAddr:
+#if defined(FTL_OS_WINDOWS)
+                if (skip_[addr->id] && is_exc_flag(addr)) {
+                    r.m = teb_slot(teb_exc);
+                    return r;
+                }
+#endif
                 if (skip_[addr->id]) return symbol_ref(addr);
                 break;
             default: break;
@@ -7431,6 +7444,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::StrAddr:
             case Op::GlobalAddr: {
                 Reg d = dest(i, STmp);
+#if defined(FTL_OS_WINDOWS)
+                if (is_exc_flag(i)) {
+                    a_.rm({0x8B}, d, Mem{NoReg, NoReg, 0, 0x30}, true, false, tcb_prefix);
+                    a_.alu_ri(Alu::Add, d, teb_slot(teb_exc).disp, true);
+                    return finish(i, d);
+                }
+#endif
                 if (shared_base(i)) {
                     load_base(d, i);
                     return finish(i, d);
