@@ -47,3 +47,23 @@ From `C:\bin\CC\FTLC`, run:
 python .\regression.py
 python .\check_windows.py
 ```
+
+## History log
+
+### 2026-12-31 - Issues and fixes carried into 0.5.10
+
+This entry records the concrete issue-to-fix mapping for the patch port. The earlier sections remain in place as the original build summary.
+
+- **Windows descriptor exhaustion:** the unpatched 0.5.9 compiler stopped after 2,045 open files. The Windows descriptor table was raised from 2,048 to 32,768 entries; the regression reached 32,765 open files before the expected limit error.
+- **Windows stream exhaustion:** the unpatched compiler opened 253 read streams. The runtime stream limit was raised to 4,096; the patched regression opened 4,093 streams with zero incorrect reads.
+- **Range lock exhaustion and cleanup cost:** the unpatched compiler failed at lock 65. The lock table was raised from 64 to 1,024 entries and now tracks its high-water mark so cleanup scans only used slots. The patched test passed 200,000 lock changes and the lock-capacity checks.
+- **Large `poll` calls:** a fixed stack-only array did not cover 128 descriptors. The Windows poll path now uses stack storage up to 64 entries and heap storage above that. The 128-entry readiness/timeout test passed.
+- **Short Windows waits:** a requested 0.1 ms wait measured 10.23 ms on stock 0.5.9 and 1.96 ms with the patch. The patch requests finer Windows timer resolution for short waits.
+- **Console paste in noncanonical mode:** key-by-key readers did not receive pasted text from Shift+Insert or Ctrl+V. The Windows console path recognizes both paste keys and supplies clipboard text, converting CRLF to LF. A mocked clipboard test passed.
+- **Windows exception flag access:** exception checks used extra address work on each call. The x64 code generator now recognizes the exception flag and uses Windows thread slot 45, matching the runtime. The exception regression output matched GCC after newline normalization.
+- **Repeated separators in relative includes:** `#include "db/blob//h.h"` failed despite the header existing. Windows include expansion now collapses repeated forward slashes in relative header names. The reproduced compile-and-run test passed.
+- **Sparse virtual dispatch case labels:** eligible `.dispatch` functions could miss a jump table when class numbers were spread apart. The switch heuristic now permits a class-number span up to 512 for those virtual dispatch functions. The existing dispatch fix was carried forward; no separate performance claim was measured here.
+- **A64 nested-loop unrolling target:** the target setting omitted A64. The setting now enables nested-loop unrolling for A64 as well as the prior targets. This cross-platform fix was carried forward; it was not exercised by the Windows x64 build.
+- **Embedded source hash during the first build:** Git's global `core.autocrlf=true` checked source out with CRLF and `mkimage` rejected the generated library image. The checkout was normalized to LF, local `core.autocrlf=false` was set, and `.gitattributes` now enforces LF under `src`. The rebuild then completed with byte-identical stages 2 and 3.
+
+The fixes and this report were committed as `d0c0ecd7dc693821d85dea263b608558f06c85cd` and pushed to `origin/sevrikon`. No sevrikonDB build was run.
