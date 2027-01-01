@@ -66,7 +66,8 @@ inline constexpr HostPrefix target_host_prefixes[] = {
     {"__nt_", "ntdll.dll"},
     {"__sync_", "api-ms-win-core-synch-l1-2-0.dll"},
     {"__ws2_", "WS2_32.dll"},
-    {"__adv_", "ADVAPI32.dll"}
+    {"__adv_", "ADVAPI32.dll"},
+    {"__usr_", "USER32.dll"}
 };
 //@end
 inline constexpr StringView target_start_hook = "__ftl_host_init";

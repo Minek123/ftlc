@@ -220,6 +220,16 @@ struct IncludeFiles {
         if (at) *at = -1;
         if (n.empty()) return "";
         if (n[0] == '/') return exists(n) ? n : "";
+#if defined(FTL_OS_WINDOWS)
+        // Windows header lookup rejects repeated separators in relative names.
+        // Keep absolute and network paths intact.
+        if (n.find("//") != String::npos) {
+            usize out = 0;
+            for (char ch : n)
+                if (ch != '/' || !out || n[out - 1] != '/') n[out++] = ch;
+            n.resize(out);
+        }
+#endif
         if (!angle && from < 0)
             if (String path = dir + n; exists(path)) return path;
         bool skip = dirs.size() > 1 && !Ftl::Track::on();

@@ -814,7 +814,9 @@ bool SwitchFormer::form(Block* root) {
             return signed_order ? key(sp.first) <= key(sp.second) : sp.first <= sp.second;
         }))
         return false;
-    if (range == 0 || range > 4096 || range > (bits ? 10 : 3) * cover + 8) return false;
+    // changed (minek): the classes of a virtual function often have numbers that are far apart
+    bool virtual_call = !bits && range <= 512 && f.name.ends_with(".dispatch");
+    if (range == 0 || range > 4096 || (range > (bits ? 10 : 3) * cover + 8 && !virtual_call)) return false;
     if (bits && !small_region(root)) return false;
     if (w && !fits_i32(min)) return false;
     u64 umin = u64(min), umax = umin + range - 1;
